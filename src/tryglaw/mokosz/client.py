@@ -56,11 +56,27 @@ class MokoszClient:
             self._logger.error("MOKOSZ_FILESHARE_ENABLED=true but no MOKOSZ_FILESHARE_CONFIG set.")
             return
         try:
+            from pathlib import Path as _Path
             from tryglaw.mokosz.fileshare import FileshareConfig
             self._fileshare_config = FileshareConfig.load(self._settings.fileshare_config)
-            startup_log(
-                self._logger, "File sharing enabled with %d root(s)", len(self._fileshare_config.roots)
-            )
+            warnings = 0
+            for r in self._fileshare_config.roots:
+                rp = _Path(r.path)
+                if not rp.exists():
+                    self._logger.warning("Fileshare root %r path does not exist: %s", r.name, r.path)
+                    warnings += 1
+                elif not rp.is_dir():
+                    self._logger.warning("Fileshare root %r path is not a directory: %s", r.name, r.path)
+                    warnings += 1
+            if warnings:
+                startup_log(
+                    self._logger, "File sharing enabled with %d root(s) (%d warning)",
+                    len(self._fileshare_config.roots), warnings,
+                )
+            else:
+                startup_log(
+                    self._logger, "File sharing enabled with %d root(s)", len(self._fileshare_config.roots)
+                )
         except Exception as e:
             self._logger.error("Failed to load fileshare config: %s", e)
 
@@ -263,10 +279,6 @@ class MokoszClient:
             if not self._fileshare_config:
                 raise PermissionError("fileshare_not_enabled")
 
-            root = self._fileshare_config.get_root(req.root)
-            if not root:
-                raise FileNotFoundError(f"unknown_root: {req.root}")
-
             if req.op == "list" and not req.root:
                 entries = [
                     {"name": r.name, "is_dir": True, "size": 0, "mtime": 0, "writable": r.writable}
@@ -275,6 +287,10 @@ class MokoszClient:
                 resp = FileOpResponse(request_id=req.request_id, ok=True, entries=entries)
                 await ws.send(resp.model_dump_json())
                 return
+
+            root = self._fileshare_config.get_root(req.root)
+            if not root:
+                raise FileNotFoundError(f"unknown_root: {req.root}")
 
             if req.op == "list":
                 entries = list_dir(root, req.path)

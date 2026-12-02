@@ -4,7 +4,7 @@ __pycache__/
 venv/
 .venv/
 *.db
-*.log
+**/*.log
 .env
 dist/
 build/

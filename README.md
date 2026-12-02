@@ -10,6 +10,8 @@ Restricted environment agent that connects to Perun and executes API calls to ta
 - [Running](#running)
 - [Registered ID](#registered-id)
 - [Web proxy support](#web-proxy-support)
+- [File sharing](#file-sharing)
+- [How to use file sharing](#how-to-use-file-sharing)
 - [Access-key pairing](#access-key-pairing)
 - [Encrypted connection](#encrypted-connection-wss-vs-ws)
 - [Registration metadata](#registration-metadata)
@@ -17,7 +19,7 @@ Restricted environment agent that connects to Perun and executes API calls to ta
 
 ## What it does
 
-Mokosz runs inside a restricted environment (where target systems are accessible) and maintains a persistent WebSocket connection to Perun. When a request arrives from Weles (via Perun), Mokosz executes the actual HTTP call to the target URL and returns the response. It can also serve as a tunnel endpoint for the Perun web proxy, allowing a browser to browse pages as if from this machine.
+Mokosz runs inside a restricted environment (where target systems are accessible) and maintains a persistent WebSocket connection to Perun. When a request arrives from Weles (via Perun), Mokosz executes the actual HTTP call to the target URL and returns the response. It can also serve as a tunnel endpoint for the Perun web proxy, allowing a browser to browse pages as if from this machine. Additionally, Mokosz can expose local directories for file sharing through the Weles Files UI, enabling remote browsing, downloading, and uploading of files.
 
 ## Installation
 
@@ -42,6 +44,8 @@ Copy `.env.template` to `.env` and configure:
 | MOKOSZ_LOG_LEVEL | Logging level | DEBUG |
 | MOKOSZ_PAYLOAD_LOG_FILE | File path for payload logging | (optional) |
 | MOKOSZ_TLS_VERIFY | Verify TLS certificates for target calls | true |
+| MOKOSZ_FILESHARE_ENABLED | Enable file sharing from this instance | false |
+| MOKOSZ_FILESHARE_CONFIG | Path to fileshare JSON config (required when enabled) | (empty) |
 
 ## Running
 
@@ -74,6 +78,80 @@ If `MOKOSZ_ALLOW_PROXY=true` but no `MOKOSZ_ACCESS_KEYS` are set, Mokosz starts 
 When a browser sends a CONNECT or HTTP request through the Perun proxy, Perun opens a tunnel through this Mokosz's WebSocket. Mokosz creates a real TCP connection to the target host from its own network and pipes bytes in both directions. For HTTPS, the browser's TLS is end-to-end to the target (Mokosz/Perun never see the decrypted content).
 
 All tunnel traffic rides the existing Mokosz-Perun WebSocket, so it inherits the same encryption (`wss://` for TLS).
+
+## File sharing
+
+Mokosz can expose local directories for file sharing through the Weles Files UI. To enable file sharing, all three of the following must be configured:
+
+1. `MOKOSZ_FILESHARE_ENABLED=true`
+2. `MOKOSZ_ACCESS_KEYS` must be non-empty (required for security)
+3. `MOKOSZ_FILESHARE_CONFIG` must point to a valid JSON config file
+
+If any of these three conditions is not met, file sharing stays off (with an appropriate log message explaining why).
+
+### JSON config format
+
+The fileshare config file (referenced by `MOKOSZ_FILESHARE_CONFIG`) uses the following format. See `mokosz_fileshare_config.json` for a sample:
+
+```json
+{
+  "roots": [
+    { "name": "work", "path": "C:/work", "writable": false },
+    { "name": "uploads", "path": "C:/uploads", "writable": true }
+  ],
+  "max_file_size_mb": 100
+}
+```
+
+Fields:
+- `roots[].name` - display name for the shared root (used in the UI)
+- `roots[].path` - absolute path to the directory on the local filesystem
+- `roots[].writable` - whether write operations (upload, mkdir, delete) are allowed
+- `max_file_size_mb` - maximum upload file size in megabytes (default: 100)
+
+**Windows path note:** Use forward slashes (`C:/work`) or escaped backslashes (`C:\\work`) in JSON paths.
+
+### Writable semantics
+
+- `"writable": false` - browse and download only. The Weles Files UI will show files but will not allow uploading, creating directories, or deleting.
+- `"writable": true` - enables upload, mkdir, and delete operations via the Weles Files UI.
+
+### Security
+
+Path-traversal protection (`safe_resolve`) ensures all file access remains within each configured root directory. Requests that attempt to escape via `../` sequences are rejected.
+
+### Startup log messages
+
+On successful initialization:
+```
+INFO | mokosz | File sharing enabled with N root(s)
+```
+
+On configuration errors:
+```
+ERROR | mokosz | MOKOSZ_FILESHARE_ENABLED=true but no MOKOSZ_ACCESS_KEYS set. File sharing disabled for security.
+ERROR | mokosz | MOKOSZ_FILESHARE_ENABLED=true but no MOKOSZ_FILESHARE_CONFIG set.
+ERROR | mokosz | Failed to load fileshare config: <details>
+```
+
+On invalid root paths (non-fatal warnings):
+```
+WARNING | mokosz | Fileshare root "docs" path does not exist: H:/docs
+WARNING | mokosz | Fileshare root "backup" path is not a directory: C:/backup.zip
+```
+
+## How to use file sharing
+
+End-to-end flow for file sharing:
+
+1. Configure Mokosz with all three required settings (`MOKOSZ_FILESHARE_ENABLED=true`, non-empty `MOKOSZ_ACCESS_KEYS`, and `MOKOSZ_FILESHARE_CONFIG` pointing to a valid JSON file), then restart Mokosz.
+2. On startup, Mokosz advertises `supports_fileshare=true` to Perun as part of its registration metadata.
+3. In the Weles UI, navigate to the **Files** tab. Only Mokosz instances that are paired with this Weles (via access keys) and reporting `supports_fileshare=true` appear in the instance selector.
+4. Select a Mokosz instance to browse its shared roots and directory tree. The UI shows file stats (name, size, modified date) for each entry.
+5. Click the download button on any file to download it.
+6. If a root has `"writable": true`, the UI also allows uploading files, creating directories, and deleting files/folders.
+
+Files are tunneled through the existing Mokosz-Perun WebSocket (binary frames with `KIND_FILE`), so no additional ports need to be opened.
 
 ## Access-key pairing
 
@@ -158,7 +236,8 @@ On connect, Mokosz sends its description, hostname, and proxy support status to 
   "description": "Production gateway",
   "metadata": { "hostname": "restricted-host-01" },
   "access_keys": ["key-alpha"],
-  "supports_proxy": true
+  "supports_proxy": true,
+  "supports_fileshare": true
 }
 ```
 

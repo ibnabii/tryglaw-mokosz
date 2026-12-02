@@ -35,22 +35,18 @@ async def run_migrations(
     if not pending:
         return []
 
+    baseline_version: str | None = None
     if not applied and baseline_predicate and await baseline_predicate(db_path):
-        now = datetime.now(timezone.utc).isoformat()
-        async with get_connection(db_path) as conn:
-            for version, _ in pending:
-                await conn.execute(
-                    "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
-                    (version, now),
-                )
-            await conn.commit()
-        return []
+        baseline_version = pending[0][0]
 
     newly_applied: list[str] = []
     async with get_connection(db_path) as conn:
         now = datetime.now(timezone.utc).isoformat()
         for version, sql in pending:
-            await conn.executescript(sql)
+            if version == baseline_version:
+                pass
+            else:
+                await conn.executescript(sql)
             await conn.execute(
                 "INSERT INTO schema_migrations (version, applied_at) VALUES (?, ?)",
                 (version, now),
